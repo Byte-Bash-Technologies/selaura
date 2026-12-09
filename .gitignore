@@ -1,0 +1,23 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Runtime artifacts
+runtime/
+!runtime/.gitkeep
+
+# Node
+node_modules/
+dist/
+build/
+.turbo/
+coverage/
+
+# Logs
+*.log
+
+# OS
+.DS_Store
+
+.env

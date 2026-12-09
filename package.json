@@ -1,0 +1,23 @@
+{
+  "name": "selaura-platform",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Selaura unified platform monorepo",
+  "workspaces": [
+    "apps/api",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run start:dev --workspace=@selaura/api",
+    "build": "npm run build --workspace=@selaura/api",
+    "start": "npm run start:prod --workspace=@selaura/api",
+    "typecheck": "npm run typecheck --workspace=@selaura/api",
+    "test": "npm run test --workspace=@selaura/api"
+  },
+  "engines": {
+    "node": ">=20.18.0"
+  },
+  "dependencies": {
+    "uuid": "^14.0.3"
+  }
+}

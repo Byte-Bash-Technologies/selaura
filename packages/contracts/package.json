@@ -1,0 +1,21 @@
+{
+  "name": "@selaura/contracts",
+  "version": "0.1.0",
+  "description": "Shared TypeScript DTOs, Zod schemas, enums, permission keys, error codes for Selaura platform",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "sideEffects": false,
+  "module": "dist/contracts.js",
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc build",
+    "test": "echo \"No tests yet\""
+  },
+  "peerDependencies": {
+    "zod": "^3.23.0"
+  },
+  "dependencies": {}
+}
