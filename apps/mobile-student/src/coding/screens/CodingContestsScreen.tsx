@@ -226,7 +226,7 @@ export const CodingContestsScreen = ({
 
     return (
         <View style={[stylesCard.container, { backgroundColor: c.bg }]}>
-            <StatusBar style={isDark ? 'light' : 'dark'} backgroundColor="transparent" translucent />
+            <StatusBar style={isDark ? 'light' : 'dark'} />
             <ImageBackground
                 source={require('../../../assets/header-bg.png')}
                 style={{

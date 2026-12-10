@@ -64,7 +64,7 @@ export const useAuthStore = create<AuthState>()(
                     console.warn('Failed to reset onboarding state:', e);
                 }
                 try {
-                    useUIStore.getState().showAlert('Successfully logged out!', 'info');
+                    useUIStore.getState().showToast('Signed out.');
                 } catch (e) {
                     console.warn('Failed to show logout alert:', e);
                 }

@@ -670,7 +670,7 @@ export const StudentMyClassesScreen: React.FC<{ navigation: any }> = ({ navigati
                                 <Pressable
                                     accessibilityLabel="Close sort menu"
                                     onPress={() => setSortMenuOpen(false)}
-                                    style={[StyleSheet.absoluteFillObject, { zIndex: 19 }]}
+                                    style={[StyleSheet.absoluteFill, { zIndex: 19 }]}
                                 />
                             )}
 

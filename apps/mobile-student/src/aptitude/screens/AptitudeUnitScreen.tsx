@@ -969,7 +969,7 @@ const styles = StyleSheet.create({
         marginLeft: 'auto',
     },
     ringCenter: {
-        ...StyleSheet.absoluteFillObject,
+        ...StyleSheet.absoluteFill,
         alignItems: 'center',
         justifyContent: 'center',
     },

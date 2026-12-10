@@ -259,7 +259,7 @@ export const StudentNavigator = () => {
     const isLargeScreen = width >= 768;
 
     return (
-        <Drawer.Navigator
+        <Drawer.Navigator id="StudentClassDrawer"
             drawerContent={(props) => <CustomStudentDrawer {...props} />}
             screenOptions={{
                 headerShown: !isLargeScreen,

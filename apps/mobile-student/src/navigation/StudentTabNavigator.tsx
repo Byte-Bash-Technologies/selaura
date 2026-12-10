@@ -800,7 +800,7 @@ const StudentTabBar = () => {
     };
 
     const tabNavigator = (
-        <Tab.Navigator
+        <Tab.Navigator id="StudentTabs"
             tabBarPosition="bottom"
             tabBar={isWebWide
                 ? () => null
@@ -913,7 +913,7 @@ export const StudentTabNavigator = () => {
     const { isDark } = useTheme();
     const c = useNeuColors(isDark);
     return (
-        <Stack.Navigator
+        <Stack.Navigator id="StudentStack"
       screenLayout={desktopScreenLayout}
       screenOptions={{ animation: 'slide_from_right', headerShown: false, contentStyle: { backgroundColor: c.bg } }}
     >

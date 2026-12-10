@@ -689,7 +689,7 @@ export const ProblemScreen = ({ navigation, route }: { navigation: any, route: a
 
     return (
         <View style={[styles.container, { backgroundColor: c.bg, paddingBottom: Platform.OS === 'ios' ? keyboardHeight : 0 }]}>
-            <StatusBar style={isDark ? "light" : "dark"} backgroundColor="transparent" translucent={true} />
+            <StatusBar style={isDark ? "light" : "dark"} />
 
             {/* Header — same as course list screen (CourseScreen) */}
             {keyboardHeight === 0 && (

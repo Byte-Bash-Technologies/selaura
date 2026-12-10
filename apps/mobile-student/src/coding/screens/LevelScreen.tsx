@@ -310,7 +310,7 @@ export const LevelScreen = ({ navigation, route }: { navigation: any, route: any
 
     return (
         <View style={[styles.container, { backgroundColor: c.bg }]}>
-            <StatusBar style={isDark ? "light" : "dark"} backgroundColor="transparent" translucent={true} />
+            <StatusBar style={isDark ? "light" : "dark"} />
 
             <ImageBackground
                 source={require('../../../assets/header-bg.png')}

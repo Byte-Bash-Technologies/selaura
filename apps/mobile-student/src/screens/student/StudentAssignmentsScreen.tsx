@@ -87,7 +87,7 @@ const StudentAnimatedFilterPills = <T extends string>({
   };
 
   const animatedIndicatorStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: indicatorX.value }, { scale: indicatorScale.value }],
+    transform: [{ translateX: indicatorX.value }, { scale: indicatorScale.value }] as const,
     width: indicatorW.value,
     opacity: isReady.value,
   }));
@@ -824,7 +824,7 @@ export const StudentAssignmentsScreen: React.FC<{ navigation: any }> = ({ naviga
             )}
           </View>
 
-          <StudentAnimatedFilterPills
+          <StudentAnimatedFilterPills<StudentFilter>
             filters={FILTERS}
             activeFilter={activeFilter}
             onSelectFilter={setActiveFilter}

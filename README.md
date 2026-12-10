@@ -19,6 +19,19 @@ selaura/
   .env                   # real credentials (gitignored)
 ```
 
+## Run Student and Staff on web
+
+From `selaura`, run `npm install` once. Start each app in its own terminal.
+
+- `npm run expo:student` serves Student at `http://localhost:8081`.
+- `npm run expo:staff` serves Staff at `http://localhost:8082` for teacher, admin, and institution accounts.
+
+Student runs from the Selaura checkout. Copy `apps/mobile-student/.env.example` to `apps/mobile-student/.env` and set `EXPO_PUBLIC_API_URL` to a backend that serves the Edumind student API. The unified API needs its LMS and prep routes before it can serve this app. Optional Google Sign-In and push settings are in the same template.
+
+Run `npm run typecheck --workspace=selaura-mobile-student` to check Student, or `npm run build:web --workspace=selaura-mobile-student` to export its PWA to `apps/mobile-student/dist`.
+
+Staff currently reuses screens, services, and public API configuration from the sibling `edumind-apk` checkout. Set its own `EXPO_PUBLIC_API_URL` to override that endpoint.
+
 ## New database
 
 The target DB is a dedicated Supabase project (`rjweaipxpcobtvrecrqj`). It is initialized with:

@@ -218,7 +218,7 @@ export const NeuTabBar = ({ state, descriptors, navigation, icons }: NeuTabBarPr
     return {
       transform: [
         { scale: 1 + 0.03 * isInteracting.value }
-      ]
+      ] as const
     };
   });
 
@@ -297,7 +297,7 @@ export const NeuTabBar = ({ state, descriptors, navigation, icons }: NeuTabBarPr
           pointerEvents="none"
           intensity={isDark ? 35 : 80}
           tint="light"
-          style={StyleSheet.absoluteFillObject}
+          style={StyleSheet.absoluteFill}
         />
         <GestureDetector gesture={gesture}>
           <View
@@ -459,7 +459,7 @@ export const NeuInlineTabBar = ({ tabs, activeTab, onTabChange }: NeuInlineTabBa
       transform: [
         { scale: 1 + 0.03 * isInteracting.value },
         { translateY: chatOffset.value }
-      ]
+      ] as const
     };
   });
 
@@ -536,7 +536,7 @@ export const NeuInlineTabBar = ({ tabs, activeTab, onTabChange }: NeuInlineTabBa
           pointerEvents="none"
           intensity={isDark ? 35 : 80}
           tint="light"
-          style={StyleSheet.absoluteFillObject}
+          style={StyleSheet.absoluteFill}
         />
         <GestureDetector gesture={gesture}>
           <View

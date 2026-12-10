@@ -341,7 +341,7 @@ export const CodingContestDetailScreen = ({
 
     return (
         <View style={[stylesSheet.container, { backgroundColor: c.bg }]}>
-            <StatusBar style={isDark ? 'light' : 'dark'} backgroundColor="transparent" translucent />
+            <StatusBar style={isDark ? 'light' : 'dark'} />
             {header}
 
             <ScrollView

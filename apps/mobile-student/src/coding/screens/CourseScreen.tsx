@@ -220,7 +220,7 @@ export const CourseScreen = ({ navigation, route }: { navigation: any; route?: a
             </View>
         ) : (
         <View style={[styles.container, { backgroundColor: c.bg }]} onLayout={(e) => { const w = e.nativeEvent.layout.width; if (Math.abs(w - pageWidth) > 1) setPageWidth(w); }}>
-            <StatusBar style={isDark ? "light" : "dark"} backgroundColor="transparent" translucent={true} />
+            <StatusBar style={isDark ? "light" : "dark"} />
 
             <ImageBackground
                 source={require('../../../assets/header-bg.png')}

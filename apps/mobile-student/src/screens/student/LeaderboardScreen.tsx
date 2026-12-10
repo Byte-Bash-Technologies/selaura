@@ -93,7 +93,7 @@ const SegmentedPills = ({
     }, [value, updateIndicator]);
 
     const animatedIndicatorStyle = useAnimatedStyle(() => ({
-        transform: [{ translateX: indicatorX.value }, { scale: indicatorScale.value }],
+        transform: [{ translateX: indicatorX.value }, { scale: indicatorScale.value }] as const,
         width: indicatorW.value,
         opacity: isReady.value,
     }));

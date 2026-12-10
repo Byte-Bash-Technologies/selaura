@@ -5,19 +5,30 @@
   "description": "Selaura unified platform monorepo",
   "workspaces": [
     "apps/api",
-    "packages/*"
+    "packages/*",
+    "apps/mobile-student",
+    "apps/mobile-staff"
   ],
   "scripts": {
     "dev": "npm run start:dev --workspace=@selaura/api",
     "build": "npm run build --workspace=@selaura/api",
     "start": "npm run start:prod --workspace=@selaura/api",
     "typecheck": "npm run typecheck --workspace=@selaura/api",
-    "test": "npm run test --workspace=@selaura/api"
+    "test": "npm run test --workspace=@selaura/api",
+    "expo:student": "npm run web --workspace=selaura-mobile-student",
+    "expo:staff": "npm run web --workspace=selaura-mobile-staff",
+    "expo:all": "printf 'Terminal 1: npm run expo:student\\nTerminal 2: npm run expo:staff\\n'",
+    "api:start": "pnpm run start:dev --workspace=@selaura/api",
+    "api:debug": "pnpm run start:dev --workspace=@selaura/api -- --debug"
   },
   "engines": {
     "node": ">=20.18.0"
   },
   "dependencies": {
+    "expo": "~57.0.34",
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
+    "react-native-web": "^0.21.2",
     "uuid": "^14.0.3"
   }
 }
