@@ -60,22 +60,22 @@ export const RegisterScreen: React.FC<{ navigation: any; route?: any }> = ({ nav
         setLoading(true);
 
         try {
-            const response = await authService.register({
+            const { user, session } = await authService.register({
                 fullName: form.name.trim(),
                 email: form.email.trim(),
                 password: form.password,
                 role: 'student',
             });
 
-            if (response.user?.status === 'pending') {
-                setAuth(response.user, response.accessToken, response.refreshToken);
+            if (user?.status === 'pending') {
+                setAuth(user, session.access_token, session.refresh_token);
                 return;
             }
 
             if (inviteClassId) {
                 try {
                     await api.post(`/student/enroll/${encodeURIComponent(inviteClassId)}`, {}, {
-                        headers: { Authorization: `Bearer ${response.accessToken}` }
+                        headers: { Authorization: `Bearer ${session.access_token}` }
                     });
                 } catch (e) {
                     console.log('Failed to auto-join class after registration', e);
@@ -84,11 +84,11 @@ export const RegisterScreen: React.FC<{ navigation: any; route?: any }> = ({ nav
 
             // Store the session first so the profile refresh below is
             // authorised (avoids a spurious 401 → logout + alert).
-            setAuth(response.user, response.accessToken, response.refreshToken);
+            setAuth(user, session.access_token, session.refresh_token);
             try {
                 const { user: fresh } = await authService.getMe();
                 setUser(fresh);
-            } catch { /* keep response.user */ }
+            } catch { /* keep the registration profile */ }
             useOnboardingStore.getState().start();
         } catch (error: any) {
             const data = error.response?.data;

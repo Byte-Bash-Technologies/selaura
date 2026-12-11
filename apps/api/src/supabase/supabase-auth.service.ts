@@ -249,4 +249,20 @@ export class SupabaseAuthService {
     });
     return payload?.action_link ?? null;
   }
+
+  /** Admin recovery link (Edumind compat: POST /auth/reset-password-request). */
+  async generateRecoveryLink(
+    email: string,
+    redirectTo?: string,
+  ): Promise<string | null> {
+    const payload = await this.request<any>('/auth/v1/admin/generate_link', {
+      method: 'POST',
+      body: JSON.stringify({
+        type: 'recovery',
+        email,
+        redirect_to: redirectTo,
+      }),
+    });
+    return payload?.action_link ?? null;
+  }
 }

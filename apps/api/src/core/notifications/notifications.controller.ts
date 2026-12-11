@@ -42,6 +42,12 @@ export class NotificationsController {
     return this.notifications.markAllRead(user);
   }
 
+  /** Legacy Edumind alias (PATCH instead of POST). */
+  @Patch('read-all')
+  markAllReadLegacy(@CurrentUser() user: AuthUser) {
+    return this.notifications.markAllRead(user);
+  }
+
   // Static push-token routes must be declared before ':notificationId' so
   // Express does not treat "push-tokens" as a notification id.
   @Get('push-tokens')

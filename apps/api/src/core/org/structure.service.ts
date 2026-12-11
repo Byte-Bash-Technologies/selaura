@@ -726,6 +726,44 @@ export class StructureService {
     return { message: 'Committee member removed' };
   }
 
+  /** Persist the arranged hierarchy order of a committee (SMCE parity). */
+  async reorderCommitteeMembers(
+    user: AuthUser,
+    committeeId: string,
+    orderedAccountIds: string[],
+  ) {
+    await this.assertCommittee(user.institutionId!, committeeId);
+    const ids = [
+      ...new Set(
+        (orderedAccountIds || []).map((id) => String(id).trim()).filter(Boolean),
+      ),
+    ];
+    if (ids.length === 0) {
+      throw new BadRequestException('orderedAccountIds must not be empty');
+    }
+    if (ids.length > 500) {
+      throw new BadRequestException('Cannot reorder more than 500 members at once');
+    }
+    let updated = 0;
+    for (let i = 0; i < ids.length; i++) {
+      const res = await this.db.query(
+        `update core.committee_users set sort_order = $1
+          where committee_id = $2 and account_id = $3 and institution_id = $4`,
+        [i, committeeId, ids[i], user.institutionId],
+      );
+      updated += res.rowCount ?? 0;
+    }
+    await this.audit.record({
+      institutionId: user.institutionId,
+      actorAccountId: user.accountId,
+      action: 'COMMITTEE_MEMBERS_REORDERED',
+      entityType: 'committee',
+      entityId: committeeId,
+      metadata: { orderedCount: ids.length },
+    });
+    return { committeeId, updated, orderedAccountIds: ids };
+  }
+
   // ─── Guards / helpers ────────────────────────────────────────────────────
 
   async assertDepartment(institutionId: string, departmentId: string) {

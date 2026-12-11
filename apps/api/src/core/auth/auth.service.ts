@@ -1,19 +1,28 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { createHash, randomBytes } from 'crypto';
 import { isIP } from 'net';
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { DatabaseService } from '../../database/database.service';
+import { SupabaseService } from '../../supabase/supabase.service';
 import {
   SupabaseAuthService,
   SupabaseSession,
   SupabaseUser,
 } from '../../supabase/supabase-auth.service';
+import { envFirst } from '../../common/utils/env';
+import {
+  assertAdminLike,
+  legacyRoleOf,
+} from '../../common/utils/legacy-role';
 import { AuthContextService } from './auth-context.service';
 import {
   DEFAULT_DESIGNATIONS,
@@ -72,6 +81,21 @@ interface ResolvedInvite {
   designationName: string;
 }
 
+interface GoogleSessionLike {
+  access_token: string;
+  refresh_token?: string;
+  expires_in?: number;
+  expires_at?: number;
+  token_type?: string;
+}
+
+interface ResolvedGoogleRole {
+  persona: string;
+  institutionId: string | null;
+  departmentId: string | null;
+  status: 'active' | 'pending';
+}
+
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
@@ -81,7 +105,10 @@ export class AuthService {
     private readonly supabaseAuth: SupabaseAuthService,
     private readonly authContext: AuthContextService,
     private readonly config: ConfigService,
+    private readonly supabase: SupabaseService,
   ) {}
+
+  private googleAnonClient: SupabaseClient | null = null;
 
   // ─── Login / registration ────────────────────────────────────────────────
 
@@ -354,7 +381,18 @@ export class AuthService {
         returning id`,
       [session.user.id],
     );
-    return this.authResponse(user, session, latest?.id ?? null);
+    const flat = await this.authResponse(user, session, latest?.id ?? null);
+    // Legacy mobile clients read `data.session.access_token`; keep the flat
+    // Selaura shape and add the nested alias.
+    return {
+      ...flat,
+      session: {
+        access_token: flat.accessToken,
+        refresh_token: flat.refreshToken,
+        expires_in: flat.expiresIn,
+        token_type: flat.tokenType,
+      },
+    };
   }
 
   async logout(user: AuthUser) {
@@ -758,6 +796,1051 @@ export class AuthService {
         slug: resolved.institution.slug,
       },
       requiresApproval: status === 'pending',
+    };
+  }
+
+  // ─── Edumind compat: institution / Google / account management ───────────
+
+  async getInstitutionProfile(user: AuthUser) {
+    if (!user.institutionId) return { name: null };
+    const row = await this.db.maybeOne(
+      'select id, name, email, status from core.institutions where id = $1',
+      [user.institutionId],
+    );
+    return row ?? { name: null };
+  }
+
+  getFrontendPostLoginRedirect(role?: string | null): string {
+    const frontendUrl =
+      envFirst(this.config, 'FRONTEND_URL', 'APP_URL') ??
+      'http://localhost:5173';
+    const route = !role
+      ? 'student'
+      : role === 'super_admin'
+        ? 'super-admin'
+        : role;
+    return `${frontendUrl.replace(/\/$/, '')}/${route}`;
+  }
+
+  private getOAuthCallbackUrl(override?: string): string {
+    if (override) return override;
+    const backend =
+      envFirst(this.config, 'BACKEND_URL', 'APP_URL') ??
+      'http://localhost:3000';
+    return `${backend.replace(/\/$/, '')}/auth/google/callback`;
+  }
+
+  private toBase64Url(value: Buffer): string {
+    return value
+      .toString('base64')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/g, '');
+  }
+
+  private createPkcePair() {
+    const verifier = this.toBase64Url(randomBytes(32));
+    const challenge = this.toBase64Url(
+      createHash('sha256').update(verifier).digest(),
+    );
+    return { verifier, challenge };
+  }
+
+  /**
+   * Builds the Google authorize URL (Edumind browser flow). Deviation note:
+   * the task suggested `getAdmin().auth.signInWithOAuth` +
+   * `exchangeCodeForSession`, but the shared admin client's PKCE verifier
+   * lives in flow-scoped storage slots (`<key>-flow-<id>-code-verifier`)
+   * that cannot be primed from a cookie across restarts. This manual PKCE
+   * pair performs the identical GoTrue calls (`/auth/v1/authorize`, then
+   * `POST /auth/v1/token?grant_type=pkce` in handleGoogleCallback) with the
+   * verifier carried in an httpOnly cookie, exactly as Edumind did.
+   */
+  buildGoogleAuthorizationUrl(callbackUrl?: string) {
+    const { verifier, challenge } = this.createPkcePair();
+    const redirectUri = this.getOAuthCallbackUrl(callbackUrl);
+    const supabaseUrl =
+      envFirst(this.config, 'SUPABASE_URL', 'SELAURA_TARGET_SUPABASE_URL') ??
+      this.supabase.url;
+    if (!supabaseUrl) {
+      throw new BadRequestException('SUPABASE_URL is not configured');
+    }
+    const authorizationUrl = new URL(
+      `${supabaseUrl.replace(/\/$/, '')}/auth/v1/authorize`,
+    );
+    authorizationUrl.searchParams.set('provider', 'google');
+    authorizationUrl.searchParams.set('redirect_to', redirectUri);
+    authorizationUrl.searchParams.set('code_challenge', challenge);
+    authorizationUrl.searchParams.set('code_challenge_method', 'S256');
+    return { authorizationUrl: authorizationUrl.toString(), verifier };
+  }
+
+  async handleGoogleCallback(
+    params: {
+      code: string;
+      verifier: string;
+      roleIntent?: 'student' | 'teacher';
+      staffCode?: string;
+    },
+    meta: RequestMeta = {},
+  ) {
+    const supabaseUrl =
+      envFirst(this.config, 'SUPABASE_URL', 'SELAURA_TARGET_SUPABASE_URL') ??
+      this.supabase.url;
+    const anonKey =
+      envFirst(this.config, 'SUPABASE_ANON_KEY') ??
+      this.supabase.anonKey ??
+      this.supabase.serviceRoleKey;
+    if (!supabaseUrl || !anonKey) {
+      throw new BadRequestException('Supabase OAuth configuration is missing');
+    }
+
+    const tokenResponse = await fetch(
+      `${supabaseUrl.replace(/\/$/, '')}/auth/v1/token?grant_type=pkce`,
+      {
+        method: 'POST',
+        headers: { apikey: anonKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          auth_code: params.code,
+          code_verifier: params.verifier,
+        }),
+      },
+    );
+    if (!tokenResponse.ok) {
+      throw new UnauthorizedException('OAuth code exchange failed');
+    }
+    const session = (await tokenResponse.json()) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      expires_at?: number;
+      token_type?: string;
+      user?: { id: string; email?: string };
+    };
+    if (!session.access_token || !session.user?.id || !session.user.email) {
+      throw new UnauthorizedException(
+        'Invalid OAuth session returned by provider',
+      );
+    }
+    const authUser = await this.supabaseAuth.getUser(session.access_token);
+    try {
+      return await this.buildGoogleLoginPayload(
+        {
+          access_token: session.access_token,
+          refresh_token: session.refresh_token,
+          expires_in: session.expires_in,
+          expires_at: session.expires_at,
+          token_type: session.token_type,
+        },
+        {
+          id: authUser.id,
+          email: session.user.email,
+          user_metadata: (authUser.user_metadata ?? {}) as Record<
+            string,
+            unknown
+          >,
+        },
+        { roleIntent: params.roleIntent, staffCode: params.staffCode },
+        meta,
+      );
+    } catch (error) {
+      (error as any).googleResume = {
+        accessToken: session.access_token,
+        refreshToken: session.refresh_token,
+      };
+      throw error;
+    }
+  }
+
+  async resumeGoogleLogin(
+    accessToken: string,
+    refreshToken: string | undefined,
+    opts: { roleIntent?: 'student' | 'teacher'; staffCode?: string } = {},
+    meta: RequestMeta = {},
+  ) {
+    let authUser: SupabaseUser;
+    try {
+      authUser = await this.supabaseAuth.getUser(accessToken);
+    } catch {
+      throw new UnauthorizedException(
+        'This sign-in attempt has expired. Please start again.',
+      );
+    }
+    if (!authUser?.id || !authUser.email) {
+      throw new UnauthorizedException(
+        'This sign-in attempt has expired. Please start again.',
+      );
+    }
+    let session: GoogleSessionLike = {
+      access_token: accessToken,
+      refresh_token: refreshToken,
+      expires_in: 3600,
+      token_type: 'bearer',
+    };
+    if (refreshToken) {
+      try {
+        const refreshed = await this.supabaseAuth.refresh(refreshToken);
+        if (refreshed?.access_token) {
+          session = {
+            access_token: refreshed.access_token,
+            refresh_token: refreshed.refresh_token,
+            expires_in: refreshed.expires_in,
+            expires_at: refreshed.expires_at,
+            token_type: refreshed.token_type,
+          };
+        }
+      } catch {
+        // Keep the presented access token; it was just verified above.
+      }
+    }
+    return this.buildGoogleLoginPayload(
+      session,
+      {
+        id: authUser.id,
+        email: authUser.email,
+        user_metadata: (authUser.user_metadata ?? {}) as Record<
+          string,
+          unknown
+        >,
+      },
+      opts,
+      meta,
+    );
+  }
+
+  async handleGoogleIdToken(
+    idToken: string,
+    opts: { roleIntent?: 'student' | 'teacher'; staffCode?: string } = {},
+    meta: RequestMeta = {},
+  ) {
+    const identity = await this.verifyGoogleIdToken(idToken);
+    let session: GoogleSessionLike;
+    let authUser: { id: string; email: string; user_metadata: Record<string, unknown> };
+    try {
+      const { data, error } = await this.getGoogleAnonClient().auth.signInWithIdToken({
+        provider: 'google',
+        token: idToken,
+      });
+      if (error || !data.session || !data.user?.id || !data.user.email) {
+        throw error ?? new Error('Google ID token sign-in failed');
+      }
+      session = {
+        access_token: data.session.access_token,
+        refresh_token: data.session.refresh_token,
+        expires_in: data.session.expires_in,
+        expires_at: data.session.expires_at,
+        token_type: data.session.token_type,
+      };
+      authUser = {
+        id: data.user.id,
+        email: data.user.email,
+        user_metadata: (data.user.user_metadata ?? {}) as Record<string, unknown>,
+      };
+    } catch (error) {
+      // Fallback (Google provider disabled in Supabase Auth but tokeninfo
+      // verified the identity): create/find the auth user via the admin API
+      // and mint a session through a magic-link exchange instead of
+      // signInWithIdToken. Typings for signInWithIdToken exist in
+      // @supabase/supabase-js 2.120, so this path is only a safety net.
+      if (!identity?.email) {
+        throw error instanceof UnauthorizedException
+          ? error
+          : new UnauthorizedException(
+              (error as Error)?.message ?? 'Google ID token sign-in failed',
+            );
+      }
+      const minted = await this.mintGoogleSessionFallback(identity);
+      session = minted.session;
+      authUser = minted.authUser;
+    }
+    try {
+      return await this.buildGoogleLoginPayload(session, authUser, opts, meta);
+    } catch (error) {
+      (error as any).googleResume = {
+        accessToken: session.access_token,
+        refreshToken: session.refresh_token,
+      };
+      throw error;
+    }
+  }
+
+  async probeGoogleAccount(idToken: string) {
+    const identity = await this.verifyGoogleIdToken(idToken);
+    let session: GoogleSessionLike | null = null;
+    let authUserId: string | null = null;
+    let email = identity?.email ?? null;
+    try {
+      const { data, error } = await this.getGoogleAnonClient().auth.signInWithIdToken({
+        provider: 'google',
+        token: idToken,
+      });
+      if (!error && data.session && data.user?.id) {
+        authUserId = data.user.id;
+        email = data.user.email ?? email;
+        session = {
+          access_token: data.session.access_token,
+          refresh_token: data.session.refresh_token,
+          expires_in: data.session.expires_in,
+          expires_at: data.session.expires_at,
+          token_type: data.session.token_type,
+        };
+      }
+    } catch {
+      // tokeninfo identity above is enough to answer existence by email.
+    }
+    if (!email && !authUserId) {
+      throw new UnauthorizedException('Google ID token sign-in failed');
+    }
+    const account = authUserId
+      ? await this.db.maybeOne<{ id: string; status: string }>(
+          'select id, status from core.accounts where id = $1',
+          [authUserId],
+        )
+      : null;
+    const existing =
+      account ??
+      (email
+        ? await this.db.maybeOne<{ id: string; status: string }>(
+            'select id, status from core.accounts where lower(email) = lower($1)',
+            [email],
+          )
+        : null);
+    const result: Record<string, unknown> = { exists: Boolean(existing) };
+    if (session) {
+      // Resume payload: lets the client finish role selection via
+      // POST /auth/google/resume without re-verifying with Google.
+      result.session = {
+        access_token: session.access_token,
+        refresh_token: session.refresh_token,
+        expires_in: session.expires_in,
+        expires_at: session.expires_at,
+        token_type: session.token_type,
+        // Camel duplicates: the global interceptor camelizes snake keys.
+        accessToken: session.access_token,
+        refreshToken: session.refresh_token,
+        expiresIn: session.expires_in,
+        expiresAt: session.expires_at,
+        tokenType: session.token_type,
+      };
+      result.accessToken = session.access_token;
+      result.refreshToken = session.refresh_token;
+    }
+    if (existing) {
+      const membership = await this.db.maybeOne<{
+        persona: string;
+        legacy_role: string | null;
+        status: string;
+      }>(
+        `select persona, legacy_role, status from core.institution_memberships
+          where account_id = $1
+          order by (status = 'active') desc, created_at asc limit 1`,
+        [existing.id],
+      );
+      result.role =
+        membership?.legacy_role ??
+        (membership ? legacyRoleForPersona(membership.persona) : null);
+      result.status = membership?.status ?? existing.status;
+    }
+    return result;
+  }
+
+  async joinDepartmentByCode(user: AuthUser, accessCode: string) {
+    const code = accessCode?.trim();
+    if (!code) throw new BadRequestException('access_code is required');
+    const resolved = await this.resolveStaffCode(code);
+    if (!resolved) {
+      throw new BadRequestException('Invalid or expired access code');
+    }
+    if (
+      resolved.departmentId &&
+      user.departmentId &&
+      user.departmentId !== resolved.departmentId
+    ) {
+      throw new BadRequestException(
+        'You are already assigned to a department. Please contact your administrator to change departments.',
+      );
+    }
+    await this.assertInstitutionEmailDomain(user.email, resolved.institutionId);
+
+    const membership =
+      user.memberships.find((m) => m.institutionId === resolved.institutionId) ??
+      (await this.db.maybeOne<{
+        id: string;
+        status: string;
+        department_id: string | null;
+      }>(
+        `select id, status, department_id from core.institution_memberships
+          where institution_id = $1 and account_id = $2`,
+        [resolved.institutionId, user.accountId],
+      ));
+    if (membership) {
+      const status = (membership as any).status as string;
+      if (status !== 'active') {
+        throw new BadRequestException(
+          'Your account is awaiting approval from the institution',
+        );
+      }
+      const currentDepartmentId =
+        (membership as any).department_id ??
+        (membership as any).departmentId ??
+        null;
+      if (resolved.departmentId && currentDepartmentId !== resolved.departmentId) {
+        await this.db.query(
+          'update core.institution_memberships set department_id = $1 where id = $2',
+          [resolved.departmentId, (membership as any).id],
+        );
+      }
+    } else {
+      const designationId = await this.facultyDesignationId(
+        resolved.institutionId,
+      );
+      await this.insertMembership({
+        institutionId: resolved.institutionId,
+        accountId: user.accountId,
+        persona: 'teaching_staff',
+        designationId: designationId as string,
+        departmentId: resolved.departmentId,
+        status: 'active',
+        approvedAt: new Date(),
+        barcodeValue: this.generateBarcode('T'),
+        yearOfStudy: null,
+      });
+    }
+    this.authContext.invalidate(user.accountId);
+    return {
+      message: 'Successfully joined department',
+      // Snake keys preserved for Edumind clients; the global transform
+      // interceptor camelizes them, so camel duplicates are included too.
+      department_id: resolved.departmentId,
+      departmentId: resolved.departmentId,
+      institution_id: resolved.institutionId,
+      institutionId: resolved.institutionId,
+    };
+  }
+
+  async deleteAccount(user: AuthUser) {
+    try {
+      await this.supabaseAuth.adminDeleteUser(user.accountId);
+    } catch (error) {
+      throw new BadRequestException(
+        `Failed to delete account: ${(error as Error).message}`,
+      );
+    }
+    this.authContext.invalidate(user.accountId);
+    return { success: true, message: 'Account deleted successfully' };
+  }
+
+  async updateUserProfile(
+    user: AuthUser,
+    targetUserId: string,
+    body: Record<string, any>,
+  ) {
+    const target = await this.db.maybeOne<{ id: string }>(
+      'select id from core.accounts where id = $1',
+      [targetUserId],
+    );
+    if (!target) throw new BadRequestException('Target user not found');
+
+    const callerInstitutionId = user.institutionId;
+    const targetMembership = callerInstitutionId
+      ? await this.db.maybeOne<{
+          id: string;
+          legacy_role: string | null;
+          persona: string;
+        }>(
+          `select id, legacy_role, persona from core.institution_memberships
+            where account_id = $1 and institution_id = $2`,
+          [targetUserId, callerInstitutionId],
+        )
+      : null;
+
+    if (user.accountId !== targetUserId) {
+      assertAdminLike(user);
+      if (!callerInstitutionId || !targetMembership) {
+        throw new ForbiddenException(
+          'Cannot edit users outside your institution',
+        );
+      }
+      const levels: Record<string, number> = {
+        institution: 4,
+        admin: 3,
+        teacher: 2,
+        student: 1,
+      };
+      const targetRole =
+        targetMembership.legacy_role ??
+        legacyRoleForPersona(targetMembership.persona);
+      if ((levels[legacyRoleOf(user) ?? ''] ?? 0) < (levels[targetRole ?? ''] ?? 0)) {
+        throw new ForbiddenException(
+          'You do not have permission to edit this user',
+        );
+      }
+    }
+
+    const accountFields: string[] = [];
+    const accountValues: unknown[] = [];
+    const pick = (...keys: string[]) => {
+      for (const key of keys) {
+        if (body[key] !== undefined) return body[key];
+      }
+      return undefined;
+    };
+    const fullName = pick('full_name', 'fullName');
+    if (fullName !== undefined) {
+      accountFields.push(`full_name = $${accountValues.length + 1}`);
+      accountValues.push(String(fullName).trim());
+    }
+    const phone = pick('phone_number', 'phoneNumber');
+    if (phone !== undefined) {
+      accountFields.push(`phone_number = $${accountValues.length + 1}`);
+      accountValues.push(phone === null ? null : String(phone).trim());
+    }
+    const avatarNo = pick('avatar_no', 'avatarNo');
+    if (avatarNo !== undefined) {
+      const value = Number(avatarNo);
+      if (!Number.isInteger(value) || value < 1 || value > 15) {
+        throw new BadRequestException('Avatar must be between 1 and 15');
+      }
+      accountFields.push(`avatar_no = $${accountValues.length + 1}`);
+      accountValues.push(value);
+    }
+    if (accountFields.length > 0) {
+      accountValues.push(targetUserId);
+      await this.db.query(
+        `update core.accounts set ${accountFields.join(', ')} where id = $${accountValues.length}`,
+        accountValues,
+      );
+    }
+
+    const membershipFields: string[] = [];
+    const membershipValues: unknown[] = [];
+    const registerNumber = pick('register_number', 'registerNumber');
+    if (registerNumber !== undefined) {
+      membershipFields.push(`register_number = $${membershipValues.length + 1}`);
+      membershipValues.push(registerNumber);
+    }
+    const rollNumber = pick('roll_number', 'rollNumber');
+    if (rollNumber !== undefined) {
+      membershipFields.push(`roll_number = $${membershipValues.length + 1}`);
+      membershipValues.push(rollNumber);
+    }
+    const departmentId = pick('department_id', 'departmentId');
+    if (departmentId !== undefined && callerInstitutionId) {
+      membershipFields.push(`department_id = $${membershipValues.length + 1}`);
+      membershipValues.push(
+        await this.resolveDepartmentId(callerInstitutionId, departmentId),
+      );
+    }
+    const legacyRole = pick('legacy_role', 'role');
+    if (
+      legacyRole !== undefined &&
+      ['super_admin', 'institution', 'admin', 'teacher', 'student'].includes(
+        legacyRole,
+      )
+    ) {
+      membershipFields.push(`legacy_role = $${membershipValues.length + 1}`);
+      membershipValues.push(legacyRole);
+    }
+    if (membershipFields.length > 0 && targetMembership) {
+      membershipValues.push(targetMembership.id);
+      await this.db.query(
+        `update core.institution_memberships set ${membershipFields.join(', ')} where id = $${membershipValues.length}`,
+        membershipValues,
+      );
+    }
+
+    const password = pick('password');
+    if (password) {
+      try {
+        await this.supabaseAuth.adminUpdateUser(targetUserId, {
+          password: String(password),
+        });
+      } catch (error) {
+        throw new BadRequestException((error as Error).message);
+      }
+    }
+
+    this.authContext.invalidate(targetUserId);
+    return { success: true };
+  }
+
+  async updateUserApproval(
+    user: AuthUser,
+    targetUserId: string,
+    action: 'approve' | 'reject',
+  ) {
+    assertAdminLike(user);
+    const callerInstitutionId = user.institutionId;
+    if (!callerInstitutionId) {
+      throw new BadRequestException('An active institution is required');
+    }
+    const target = await this.db.maybeOne<{
+      id: string;
+      legacy_role: string | null;
+      persona: string;
+      department_id: string | null;
+      status: string;
+    }>(
+      `select id, legacy_role, persona, department_id, status
+         from core.institution_memberships
+        where account_id = $1 and institution_id = $2`,
+      [targetUserId, callerInstitutionId],
+    );
+    if (!target) throw new BadRequestException('Target user not found');
+
+    if (user.accountId !== targetUserId) {
+      const levels: Record<string, number> = {
+        institution: 4,
+        admin: 3,
+        teacher: 2,
+        student: 1,
+      };
+      const targetRole =
+        target.legacy_role ?? legacyRoleForPersona(target.persona);
+      if ((levels[legacyRoleOf(user) ?? ''] ?? 0) < (levels[targetRole ?? ''] ?? 0)) {
+        throw new ForbiddenException(
+          'You do not have permission to review this user',
+        );
+      }
+    }
+
+    if (target.status !== 'pending') {
+      throw new BadRequestException('This account is not awaiting approval');
+    }
+
+    if (action === 'approve') {
+      await this.db.query(
+        `update core.institution_memberships
+            set status = 'active', approved_at = now(), approved_by = $1
+          where id = $2`,
+        [user.accountId, target.id],
+      );
+      if (target.legacy_role === 'admin' && target.department_id) {
+        const department = await this.db.maybeOne<{ hod_account_id: string | null }>(
+          'select hod_account_id from core.departments where id = $1',
+          [target.department_id],
+        );
+        if (department && !department.hod_account_id) {
+          await this.db.query(
+            'update core.departments set hod_account_id = $1 where id = $2',
+            [targetUserId, target.department_id],
+          );
+        }
+      }
+      this.authContext.invalidate(targetUserId);
+      return { success: true, message: 'Account approved' };
+    }
+
+    await this.db.query(
+      `update core.institution_memberships
+          set status = 'rejected', approved_at = null
+        where id = $1`,
+      [target.id],
+    );
+    this.authContext.invalidate(targetUserId);
+    return { success: true, message: 'Join request declined' };
+  }
+
+  async requestPasswordReset(emailRaw?: string | null) {
+    const generic = {
+      message:
+        'If an account exists for this email, password reset instructions have been sent',
+    };
+    const email = emailRaw?.trim().toLowerCase();
+    if (!email) return generic;
+    try {
+      const account = await this.db.maybeOne<{ id: string }>(
+        'select id from core.accounts where lower(email) = lower($1)',
+        [email],
+      );
+      if (account) {
+        const frontend =
+          envFirst(this.config, 'FRONTEND_URL', 'APP_URL') ??
+          'http://localhost:5173';
+        await this.supabaseAuth
+          .generateRecoveryLink(email, `${frontend.replace(/\/$/, '')}/reset-password`)
+          .catch(() => null);
+      }
+    } catch {
+      // Never enumerate accounts: every failure returns the same payload.
+    }
+    return generic;
+  }
+
+  // ─── Google internals ────────────────────────────────────────────────────
+
+  private getGoogleAnonClient(): SupabaseClient {
+    if (!this.googleAnonClient) {
+      const url = this.supabase.url;
+      const key = this.supabase.anonKey ?? this.supabase.serviceRoleKey;
+      if (!url || !key) {
+        throw new BadRequestException('Supabase URL/key is not configured');
+      }
+      this.googleAnonClient = createClient(url, key, {
+        auth: {
+          flowType: 'pkce',
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false,
+        },
+      });
+    }
+    return this.googleAnonClient;
+  }
+
+  private async verifyGoogleIdToken(
+    idToken: string,
+  ): Promise<{
+    email: string;
+    name?: string;
+    given_name?: string;
+    family_name?: string;
+    sub?: string;
+  } | null> {
+    try {
+      const response = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
+      );
+      if (!response.ok) {
+        throw new UnauthorizedException('Invalid Google ID token');
+      }
+      const data = (await response.json()) as Record<string, any>;
+      if (
+        data.email_verified === false ||
+        data.email_verified === 'false' ||
+        !data.email
+      ) {
+        throw new UnauthorizedException('Invalid Google ID token');
+      }
+      const allowedAudiences = [
+        'GOOGLE_CLIENT_ID',
+        'GOOGLE_WEB_CLIENT_ID',
+        'GOOGLE_ANDROID_CLIENT_ID',
+        'GOOGLE_IOS_CLIENT_ID',
+      ]
+        .map((name) => envFirst(this.config, name))
+        .filter(Boolean);
+      if (
+        allowedAudiences.length > 0 &&
+        data.aud &&
+        !allowedAudiences.includes(data.aud)
+      ) {
+        throw new UnauthorizedException('Invalid Google ID token audience');
+      }
+      return {
+        email: String(data.email).toLowerCase(),
+        name: data.name,
+        given_name: data.given_name,
+        family_name: data.family_name,
+        sub: data.sub,
+      };
+    } catch (error) {
+      if (error instanceof UnauthorizedException) throw error;
+      // Network failure reaching Google: fall back to Supabase verification
+      // (signInWithIdToken re-verifies the token) rather than failing sign-in.
+      this.logger.warn(
+        `Google tokeninfo check unavailable, deferring to Supabase: ${(error as Error).message}`,
+      );
+      return null;
+    }
+  }
+
+  private async mintGoogleSessionFallback(identity: {
+    email: string;
+    name?: string;
+  }): Promise<{
+    session: GoogleSessionLike;
+    authUser: { id: string; email: string; user_metadata: Record<string, unknown> };
+  }> {
+    const email = identity.email;
+    const fullName =
+      identity.name ?? email.split('@')[0] ?? 'Google User';
+    let authUserId: string | null = null;
+    try {
+      const created = await this.supabaseAuth.adminCreateUser({
+        email,
+        emailConfirm: true,
+        userMetadata: { full_name: fullName },
+      });
+      authUserId = created.id;
+    } catch {
+      const existing = await this.db.maybeOne<{ id: string }>(
+        'select id from core.accounts where lower(email) = lower($1)',
+        [email],
+      );
+      authUserId = existing?.id ?? null;
+    }
+    if (!authUserId) {
+      throw new UnauthorizedException('Google ID token sign-in failed');
+    }
+    const authUser = {
+      id: authUserId,
+      email,
+      user_metadata: { full_name: fullName },
+    };
+    const link = await this.supabase
+      .getAdmin()
+      .auth.admin.generateLink({ type: 'magiclink', email });
+    const hashedToken = link.data?.properties?.hashed_token;
+    if (link.error || !hashedToken) {
+      throw new UnauthorizedException(
+        'Google provider is not enabled for this project',
+      );
+    }
+    const verified = await this.getGoogleAnonClient().auth.verifyOtp({
+      token_hash: hashedToken,
+      type: 'magiclink',
+    });
+    if (verified.error || !verified.data.session) {
+      throw new UnauthorizedException(
+        'Google provider is not enabled for this project',
+      );
+    }
+    return {
+      session: {
+        access_token: verified.data.session.access_token,
+        refresh_token: verified.data.session.refresh_token,
+        expires_in: verified.data.session.expires_in,
+        expires_at: verified.data.session.expires_at,
+        token_type: verified.data.session.token_type,
+      },
+      authUser,
+    };
+  }
+
+  private async resolveStaffCode(code: string): Promise<{
+    departmentId: string | null;
+    institutionId: string;
+  } | null> {
+    const normalized = code.trim().toUpperCase();
+    if (!normalized) return null;
+    const department = await this.db.maybeOne<{
+      id: string;
+      institution_id: string;
+    }>(
+      `select id, institution_id from core.departments
+        where upper(code) = $1 and is_active = true limit 1`,
+      [normalized],
+    );
+    if (department) {
+      return {
+        departmentId: department.id,
+        institutionId: department.institution_id,
+      };
+    }
+    const institution = await this.db.maybeOne<{ id: string }>(
+      `select id from core.institutions
+        where upper(invite_code) = $1 limit 1`,
+      [normalized],
+    );
+    if (institution) {
+      return { departmentId: null, institutionId: institution.id };
+    }
+    return null;
+  }
+
+  private async institutionDomains(
+    institutionId: string,
+  ): Promise<string[]> {
+    const institution = await this.db.maybeOne<{
+      settings: Record<string, any> | null;
+    }>('select settings from core.institutions where id = $1', [institutionId]);
+    const settings = institution?.settings ?? {};
+    const domains =
+      settings.allowedEmailDomains ?? settings.allowed_email_domains ?? [];
+    return Array.isArray(domains)
+      ? domains.filter((d) => typeof d === 'string')
+      : [];
+  }
+
+  private assertEmailDomainAllowed(email: string, allowedDomains: string[]) {
+    if (!allowedDomains || allowedDomains.length === 0) return;
+    const emailDomain = email.split('@')[1]?.toLowerCase() || '';
+    const matches = allowedDomains.some(
+      (d) => d.trim().toLowerCase() === emailDomain,
+    );
+    if (!matches) {
+      throw new BadRequestException(
+        `Only emails from ${allowedDomains.join(', ')} can join this institution`,
+      );
+    }
+  }
+
+  private async assertInstitutionEmailDomain(
+    email: string,
+    institutionId: string,
+  ) {
+    const domains = await this.institutionDomains(institutionId);
+    this.assertEmailDomainAllowed(email, domains);
+  }
+
+  private async resolveNewGoogleRole(
+    email: string,
+    roleIntent?: 'student' | 'teacher',
+    staffCode?: string,
+  ): Promise<{
+    persona: string;
+    institutionId: string | null;
+    departmentId: string | null;
+    status: 'active' | 'pending';
+  }> {
+    if (!roleIntent) {
+      throw new BadRequestException({
+        error: 'ROLE_SELECTION_REQUIRED',
+        message: 'Choose whether you are a student or a teacher to continue.',
+      });
+    }
+    if (roleIntent === 'student') {
+      return {
+        persona: 'student',
+        institutionId: null,
+        departmentId: null,
+        status: 'active',
+      };
+    }
+    const code = staffCode?.trim();
+    if (!code) {
+      throw new BadRequestException({
+        error: 'STAFF_CODE_REQUIRED',
+        message:
+          'Enter the teacher code your HOD shared, or continue as a student.',
+      });
+    }
+    const resolved = await this.resolveStaffCode(code);
+    if (!resolved) {
+      throw new BadRequestException({
+        error: 'INVALID_STAFF_CODE',
+        message: 'That teacher code is not valid.',
+      });
+    }
+    await this.assertInstitutionEmailDomain(email, resolved.institutionId);
+    return {
+      persona: 'teaching_staff',
+      institutionId: resolved.institutionId,
+      departmentId: resolved.departmentId,
+      status: 'pending',
+    };
+  }
+
+  private async facultyDesignationId(
+    institutionId: string,
+  ): Promise<string | null> {
+    const faculty = await this.db.maybeOne<{ id: string }>(
+      `select id from core.designations
+        where institution_id = $1 and code = 'FACULTY' and is_active = true
+        limit 1`,
+      [institutionId],
+    );
+    if (faculty) return faculty.id;
+    const any = await this.db.maybeOne<{ id: string }>(
+      `select id from core.designations
+        where institution_id = $1 and is_active = true
+        order by level_hierarchy, name limit 1`,
+      [institutionId],
+    );
+    return any?.id ?? null;
+  }
+
+  private async buildGoogleLoginPayload(
+    session: GoogleSessionLike,
+    authUser: {
+      id: string;
+      email: string;
+      user_metadata: Record<string, unknown>;
+    },
+    opts: { roleIntent?: 'student' | 'teacher'; staffCode?: string } = {},
+    meta: RequestMeta = {},
+  ) {
+    const email = authUser.email.toLowerCase().trim();
+    const metadata = authUser.user_metadata ?? {};
+    const metadataName =
+      (typeof metadata.full_name === 'string' && metadata.full_name) ||
+      (typeof metadata.name === 'string' && metadata.name) ||
+      null;
+    const fullName =
+      metadataName ?? email.split('@')[0] ?? 'Google User';
+
+    const existingAccount = await this.db.maybeOne<{
+      id: string;
+      status: string;
+    }>('select id, status from core.accounts where id = $1', [authUser.id]);
+    if (existingAccount && existingAccount.status !== 'active') {
+      throw new UnauthorizedException('This account has been deactivated');
+    }
+
+    let resolved: ResolvedGoogleRole | null = null;
+    let institutionId: string | null = null;
+    if (!existingAccount) {
+      resolved = await this.resolveNewGoogleRole(
+        email,
+        opts.roleIntent,
+        opts.staffCode,
+      );
+      institutionId = resolved.institutionId;
+    } else {
+      const primary = await this.db.maybeOne<{ institution_id: string }>(
+        `select institution_id from core.institution_memberships
+          where account_id = $1
+          order by (status = 'active') desc, created_at asc limit 1`,
+        [authUser.id],
+      );
+      institutionId = primary?.institution_id ?? null;
+    }
+
+    await this.ensureAccount(
+      {
+        id: authUser.id,
+        email,
+        user_metadata: {
+          ...metadata,
+          full_name: metadataName ?? fullName,
+        },
+      } as SupabaseUser,
+      email,
+    );
+
+    if (!existingAccount && resolved?.institutionId) {
+      const designationId = await this.facultyDesignationId(
+        resolved.institutionId,
+      );
+      const alreadyMember = await this.db.maybeOne(
+        `select id from core.institution_memberships
+          where institution_id = $1 and account_id = $2`,
+        [resolved.institutionId, authUser.id],
+      );
+      if (!alreadyMember) {
+        await this.insertMembership({
+          institutionId: resolved.institutionId,
+          accountId: authUser.id,
+          persona: resolved.persona,
+          designationId: designationId as string,
+          departmentId: resolved.departmentId,
+          status: resolved.status,
+          approvedAt: resolved.status === 'active' ? new Date() : null,
+          barcodeValue: this.generateBarcode(
+            resolved.persona === 'student' ? 'S' : 'T',
+          ),
+          yearOfStudy: null,
+        });
+      }
+    }
+
+    const user = await this.resolveUser(
+      session.access_token,
+      institutionId ?? undefined,
+    );
+    const sessionId = await this.trackSession(authUser.id, institutionId, meta);
+    await this.db.query(
+      'update core.accounts set last_login_at = now() where id = $1',
+      [authUser.id],
+    );
+    return {
+      ...(await this.authResponse(
+        user,
+        session as SupabaseSession,
+        sessionId,
+      )),
+      isNewProfile: !existingAccount,
     };
   }
 

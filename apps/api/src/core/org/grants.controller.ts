@@ -116,3 +116,42 @@ export class GrantsController {
     );
   }
 }
+
+/** Legacy att-app-smce route alias: `/creator-permissions/*`. */
+@ApiTags('creator-permissions-legacy')
+@ApiBearerAuth()
+@Controller('creator-permissions')
+export class CreatorPermissionsLegacyController {
+  constructor(private readonly grants: GrantsService) {}
+
+  @Get()
+  @RequireCapabilities(CAPABILITIES.ORG_USERS_MANAGE)
+  list(@CurrentUser() user: AuthUser) {
+    return this.grants.listCreatorPermissions(user);
+  }
+
+  @Post()
+  @RequireCapabilities(CAPABILITIES.ORG_USERS_MANAGE)
+  upsert(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: CreateCreatorPermissionDto,
+  ) {
+    return this.grants.upsertCreatorPermission(user, dto);
+  }
+
+  @Patch(':id')
+  @RequireCapabilities(CAPABILITIES.ORG_USERS_MANAGE)
+  update(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: UpdateCreatorPermissionDto,
+  ) {
+    return this.grants.updateCreatorPermission(user, id, dto);
+  }
+
+  @Delete(':id')
+  @RequireCapabilities(CAPABILITIES.ORG_USERS_MANAGE)
+  revoke(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.grants.revokeCreatorPermission(user, id);
+  }
+}

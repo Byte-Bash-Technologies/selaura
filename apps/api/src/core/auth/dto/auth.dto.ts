@@ -52,10 +52,16 @@ export class LoginDto {
 }
 
 export class RefreshTokenDto {
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsString()
-  @IsNotEmpty()
-  refreshToken: string;
+  refreshToken?: string;
+
+  /** Legacy Edumind/mobile alias (`refresh_token`). */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  refresh_token?: string;
 }
 
 export class RegisterDto {

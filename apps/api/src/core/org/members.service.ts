@@ -579,6 +579,24 @@ export class MembersService {
     return this.visibleHrProfile(user, membership.account_id, row);
   }
 
+  /**
+   * Resolve a legacy SMCE user id (account id, or membership id) to the
+   * membership id used by the org endpoints.
+   */
+  async resolveMembershipId(
+    institutionId: string,
+    id: string,
+  ): Promise<string> {
+    const row = await this.db.maybeOne<{ id: string }>(
+      `select id from core.institution_memberships
+        where institution_id = $1 and (account_id = $2 or id = $2)
+        limit 1`,
+      [institutionId, id],
+    );
+    if (!row) throw new NotFoundException('Member not found');
+    return row.id;
+  }
+
   async getMembershipRow(institutionId: string, membershipId: string) {
     const row = await this.db.maybeOne<Record<string, any>>(
       `select m.*, a.email, a.full_name, a.phone_number, a.avatar_no,

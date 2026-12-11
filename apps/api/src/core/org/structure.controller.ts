@@ -6,6 +6,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
@@ -280,6 +281,21 @@ export class StructureController {
       committeeId,
       accountId,
       dto,
+    );
+  }
+
+  @Put('committees/:committeeId/members/order')
+  @RequireCapabilities(CAPABILITIES.ORG_USERS_MANAGE)
+  reorderCommitteeMembers(
+    @CurrentUser() user: AuthUser,
+    @Param('committeeId') committeeId: string,
+    @Body()
+    dto: { orderedAccountIds?: string[]; orderedUserIds?: string[] },
+  ) {
+    return this.structure.reorderCommitteeMembers(
+      user,
+      committeeId,
+      dto.orderedAccountIds || dto.orderedUserIds || [],
     );
   }
 

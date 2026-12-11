@@ -1,6 +1,22 @@
 import api from './api';
 import { LoginResponse, User } from '../types';
 
+type PasswordAuthResponse = LoginResponse | {
+    user: User;
+    accessToken: string;
+    refreshToken?: string;
+};
+
+function readPasswordSession(response: PasswordAuthResponse): LoginResponse {
+    const session = 'session' in response
+        ? response.session
+        : { access_token: response.accessToken, refresh_token: response.refreshToken };
+    if (!response.user || !session?.access_token) {
+        throw new Error('The server did not return a sign-in session.');
+    }
+    return { user: response.user, session };
+}
+
 export interface GoogleProbeResult {
     exists: boolean;
     role?: string;
@@ -16,8 +32,8 @@ export interface GoogleProbeResult {
 
 export const authService = {
     login: async (email: string, password: string): Promise<LoginResponse> => {
-        const { data } = await api.post('/auth/login', { email, password });
-        return data;
+        const { data } = await api.post<PasswordAuthResponse>('/auth/login', { email, password });
+        return readPasswordSession(data);
     },
 
     /**
@@ -79,10 +95,11 @@ export const authService = {
      * been written to the store yet (Google probe), instead of getting a 401.
      */
     getMe: async (accessToken?: string): Promise<{ user: User }> => {
-        const { data } = await api.get('/auth/me', {
+        const { data } = await api.get<{ user?: User }>('/auth/me', {
             ...(accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : {}),
         });
-        return data;
+        if (!data.user) throw new Error('The server did not return a user profile.');
+        return { user: data.user };
     },
 
     getStatus: async (): Promise<{ status: 'pending' | 'rejected' | 'active' }> => {
@@ -140,7 +157,7 @@ export const authService = {
         address?: string;
         bio?: string;
     }): Promise<LoginResponse> => {
-        const { data } = await api.post('/auth/register', payload);
-        return data;
+        const { data } = await api.post<PasswordAuthResponse>('/auth/register', payload);
+        return readPasswordSession(data);
     },
 };

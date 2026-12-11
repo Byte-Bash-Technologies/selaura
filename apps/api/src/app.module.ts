@@ -12,6 +12,8 @@ import { NotificationsModule } from './core/notifications/notifications.module';
 import { StorageModule } from './core/storage/storage.module';
 import { HealthModule } from './health/health.module';
 import { OpsModule } from './core/ops/ops.module';
+import { LmsModule } from './core/lms/lms.module';
+import { PrepModule } from './core/prep/prep.module';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { CapabilitiesGuard } from './common/guards/capabilities.guard';
 import { ModuleGuard } from './common/guards/module.guard';
@@ -36,7 +38,8 @@ import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
     StorageModule,
     HealthModule,
     OpsModule,
-    OpsModule,
+    LmsModule,
+    PrepModule,
   ],
   providers: [
     // Order matters: authenticate, then capability, entitlement and

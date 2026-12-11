@@ -13,6 +13,7 @@ export interface User {
     id: string;
     email: string;
     role: UserRole;
+    persona?: string | null;
     institution_id: string;
     full_name: string;
     department_id?: string | null;

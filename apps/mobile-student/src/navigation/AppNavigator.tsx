@@ -153,7 +153,9 @@ export const AppNavigator = () => {
   // before the effects below because the deep-link and push-notification
   // handlers must refuse to route anywhere while gated — a deep link must not
   // be a way around the restriction.
-  const isStudent = !!token && user?.role === 'student';
+  // Check both role and persona to handle cases where role mapping might not work correctly.
+  const isStudent = !!token && (user?.role === 'student' || user?.persona === 'student');
+
   const isGated = isStudent && user.status === 'pending';
   const logout = useAuthStore((s) => s.logout);
 
@@ -291,6 +293,8 @@ export const AppNavigator = () => {
       pendingNotificationRef.current = null;
     }
   }, [isGated, isStudent]);
+
+
 
   useEffect(() => {
     if (navReady && isStudent && !isGated && pendingNotificationRef.current) {
