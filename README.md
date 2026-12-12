@@ -32,6 +32,17 @@ Run `npm run typecheck --workspace=selaura-mobile-student` to check Student, or 
 
 Staff currently reuses screens, services, and public API configuration from the sibling `edumind-apk` checkout. Set its own `EXPO_PUBLIC_API_URL` to override that endpoint.
 
+## Run Web Console on web
+
+The web console (institution, HOD/admin and super-admin accounts) lives in `apps/web-console`, copied from the sibling `edumind-pro` frontend and wired to the unified API (`apps/api`, routes under `/api/v1`). Start the API first, then:
+
+```bash
+npm install --prefix apps/web-console   # once
+npm run web:console                     # http://localhost:5173
+```
+
+Copy `apps/web-console/.env.example` to `apps/web-console/.env` and set `VITE_API_URL` (must include `/api/v1`, e.g. `http://localhost:3000/api/v1`). See `apps/web-console/README.md` for the API-contract adapter notes. Teacher/student accounts remain mobile-only by design.
+
 ## New database
 
 The target DB is a dedicated Supabase project (`rjweaipxpcobtvrecrqj`). It is initialized with:

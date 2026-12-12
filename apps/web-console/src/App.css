@@ -1,0 +1,36 @@
+/* Cleaned up App.css as part of the UI overhaul */
+
+/* Login Responsiveness */
+.login-left-col, .login-right-col {
+    transition: transform 0.8s cubic-bezier(0.77, 0, 0.175, 1);
+}
+.login-card.hod-mode .login-left-col {
+    transform: translateX(100%);
+}
+.login-card.hod-mode .login-right-col {
+    transform: translateX(-100%);
+}
+
+@media (max-width: 860px) {
+    .login-card {
+        flex-direction: column !important;
+        min-height: 100dvh !important;
+        height: auto !important;
+        max-width: 100% !important;
+        border-radius: 0 !important;
+    }
+    .login-container {
+        padding: 0 !important;
+    }
+    .login-card.hod-mode .login-left-col, .login-card.hod-mode .login-right-col {
+        transform: none !important;
+    }
+    .login-right-col {
+        display: none !important;
+    }
+    .login-left-col {
+        padding: 20px !important;
+        transform: none !important;
+        flex: 1 1 100% !important;
+    }
+}
