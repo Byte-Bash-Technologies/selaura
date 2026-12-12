@@ -418,6 +418,10 @@ export class AuthContextService {
     }
 
     return {
+      // Legacy/mobile clients read `data.user` from GET /auth/me (same
+      // shape as the login/register `user`); keep the bootstrap sections
+      // below for current clients and add the alias for compatibility.
+      user,
       account: {
         id: user.accountId,
         email: user.email,

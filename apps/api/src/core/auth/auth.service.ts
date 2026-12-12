@@ -1868,6 +1868,15 @@ export class AuthService {
       refreshToken: session.refresh_token,
       expiresIn: session.expires_in,
       tokenType: session.token_type ?? 'bearer',
+      // Legacy mobile clients read `data.session.access_token`; keep the
+      // flat shape for current clients and add the nested snake_case alias
+      // (the transform interceptor preserves `session` subtrees verbatim).
+      session: {
+        access_token: session.access_token,
+        refresh_token: session.refresh_token,
+        expires_in: session.expires_in,
+        token_type: session.token_type ?? 'bearer',
+      },
       sessionId,
       user: await this.augmentUser(user),
       permissions: user.permissions,

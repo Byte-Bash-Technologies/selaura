@@ -25,6 +25,19 @@ function camelize(value: unknown, depth = 0): unknown {
 
   const result: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value)) {
+    // Legacy mobile clients read the nested auth `session` object in
+    // snake_case (`session.access_token`); preserve that subtree verbatim
+    // instead of camelizing it away.
+    if (
+      key === 'session' &&
+      item !== null &&
+      typeof item === 'object' &&
+      !Array.isArray(item) &&
+      !Buffer.isBuffer(item)
+    ) {
+      result[key] = item;
+      continue;
+    }
     result[toCamelKey(key)] = camelize(item, depth + 1);
   }
   return result;
