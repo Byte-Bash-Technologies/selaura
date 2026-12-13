@@ -225,6 +225,9 @@ export class AssignmentService {
         )
         .then((r) => r.rows);
       if (rows.length === 0) throw new ForbiddenException('Access denied');
+      if (!rows.some((e: any) => e.institution_id === assignment.institution_id)) {
+        throw new ForbiddenException('Access denied: institution mismatch');
+      }
       if (
         assignment.section &&
         !rows.some((e: any) => !e.section || e.section === assignment.section)
@@ -351,6 +354,10 @@ export class AssignmentService {
       ...row,
       ...(includeSubject && row.subjects !== undefined ? {} : {}),
       assignment_attachments: attachmentsById.get(row.id) ?? [],
+      _count: {
+        ...(row._count || {}),
+        submissions: row.submission_count ?? row._count?.submissions ?? 0,
+      },
     }));
   }
 
@@ -657,6 +664,7 @@ export class AssignmentService {
     const rows = await this.db
       .query<any>(
         `select a.*,
+                (select count(*)::int from lms.assignment_submissions sub where sub.assignment_id = a.id) as submission_count,
                 jsonb_build_object('name', s.name, 'code', s.code) as subjects
            from lms.assignments a
            left join lms.subjects s on s.id = a.subject_id
@@ -674,6 +682,7 @@ export class AssignmentService {
     const rows = await this.db
       .query<any>(
         `select a.*,
+                (select count(*)::int from lms.assignment_submissions sub where sub.assignment_id = a.id) as submission_count,
                 jsonb_build_object('name', s.name, 'code', s.code) as subjects
            from lms.assignments a
            left join lms.subjects s on s.id = a.subject_id
@@ -763,9 +772,14 @@ export class AssignmentService {
       if (isStudentUser(user) && data.deleted_at) {
         throw new NotFoundException('Assignment not found');
       }
-      const institutionId = await this.resolveInstitutionForUser(user);
-      if (institutionId && data.institution_id !== institutionId) {
-        throw new ForbiddenException('Access denied: institution mismatch');
+      // Students: tenancy is enforced via their enrollment row inside
+      // assertCanViewAssignment — the token's selected membership may belong
+      // to a different institution than the enrolled subject.
+      if (!isStudentUser(user)) {
+        const institutionId = await this.resolveInstitutionForUser(user);
+        if (institutionId && data.institution_id !== institutionId) {
+          throw new ForbiddenException('Access denied: institution mismatch');
+        }
       }
       await this.assertCanViewAssignment(user, data);
     }
@@ -920,9 +934,13 @@ export class AssignmentService {
     data.submission_history.sort((a: any, b: any) => a.attempt_number - b.attempt_number);
 
     if (user) {
-      const institutionId = await this.resolveInstitutionForUser(user);
-      if (institutionId && data.institution_id !== institutionId) {
-        throw new ForbiddenException('Access denied: institution mismatch');
+      // Students are scoped by ownership below (stronger than an institution
+      // comparison against the token's selected membership).
+      if (!isStudentUser(user)) {
+        const institutionId = await this.resolveInstitutionForUser(user);
+        if (institutionId && data.institution_id !== institutionId) {
+          throw new ForbiddenException('Access denied: institution mismatch');
+        }
       }
       if (isStudentUser(user) && data.student_id !== user.id) {
         throw new ForbiddenException('Access denied: not your submission');
@@ -1115,7 +1133,6 @@ export class AssignmentService {
   async submitAssignment(user: AuthUser, assignmentId: string, dto: SubmitAssignmentDto) {
     assertStudent(user);
     const studentId = user.id;
-    const institutionId = user.institutionId ?? null;
 
     const assignment = await this.db.maybeOne<any>(
       `select * from lms.assignments where id = $1::uuid`,
@@ -1124,8 +1141,12 @@ export class AssignmentService {
     if (!assignment || assignment.deleted_at)
       throw new NotFoundException('Assignment not found');
 
-    if (institutionId && institutionId !== assignment.institution_id)
-      throw new ForbiddenException('Access denied: institution mismatch');
+    // Tenancy is enforced against the student's enrollment row
+    // (assertStudentCanAccessAssignment), not the token's selected
+    // membership: a student's first-active membership may belong to a
+    // different institution than the subject they enrolled in (e.g.
+    // registered under a personal/test institution, then joined a class
+    // elsewhere), which previously produced false 403s here.
     await this.assertStudentCanAccessAssignment(studentId, assignment);
 
     if (assignment.status !== 'active') {
@@ -1417,9 +1438,11 @@ export class AssignmentService {
     if (!current) throw new NotFoundException('Assignment not found');
 
     if (user) {
-      const institutionId = await this.resolveInstitutionForUser(user);
-      if (institutionId && current.institution_id !== institutionId) {
-        throw new ForbiddenException('Access denied: institution mismatch');
+      if (!isStudentUser(user)) {
+        const institutionId = await this.resolveInstitutionForUser(user);
+        if (institutionId && current.institution_id !== institutionId) {
+          throw new ForbiddenException('Access denied: institution mismatch');
+        }
       }
       await this.assertCanViewAssignment(user, current);
     }
@@ -1561,7 +1584,6 @@ export class AssignmentService {
   ) {
     assertStudent(user);
     const userId = user.id;
-    const institutionId = user.institutionId ?? null;
     const bucket = this.supabase.submissionsBucket();
 
     const assignment = await this.db.maybeOne<any>(
@@ -1574,8 +1596,7 @@ export class AssignmentService {
     if (!assignment || assignment.deleted_at)
       throw new NotFoundException('Assignment not found');
 
-    if (institutionId && institutionId !== assignment.institution_id)
-      throw new ForbiddenException('Access denied: institution mismatch');
+    // Enrollment-based tenancy check (see submitAssignment).
     await this.assertStudentCanAccessAssignment(userId, assignment);
 
     const attempt = attemptNumber || 1;

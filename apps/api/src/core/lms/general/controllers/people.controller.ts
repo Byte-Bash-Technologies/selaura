@@ -51,7 +51,20 @@ export class PeopleController {
   async getClassCode(@CurrentUser() user: AuthUser, @Param('classId') classId: string) {
     assertTeacher(user);
     const code = await this.peopleService.getClassCode(classId);
-    return { class_code: code };
+    // Mobile/web clients read `data.code || data.class_code`; the transform
+    // interceptor preserves `class_code` snake_case (see interceptor).
+    return { code, class_code: code };
+  }
+
+  @Post(':classId/class-code/reset')
+  async resetClassCode(@CurrentUser() user: AuthUser, @Param('classId') classId: string) {
+    if (!user.isPlatformAdmin) assertTeacher(user);
+    const code = await this.peopleService.resetClassCode(
+      user.id,
+      user.isPlatformAdmin,
+      classId,
+    );
+    return { code, class_code: code };
   }
 
   @Post('join-by-code')

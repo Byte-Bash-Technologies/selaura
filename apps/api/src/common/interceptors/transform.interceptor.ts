@@ -25,15 +25,30 @@ function camelize(value: unknown, depth = 0): unknown {
 
   const result: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value)) {
-    // Legacy mobile clients read the nested auth `session` object in
-    // snake_case (`session.access_token`); preserve that subtree verbatim
-    // instead of camelizing it away.
+    // Legacy mobile clients read these subtrees/keys in snake_case
+    // (`session.access_token`, `_count.submissions`, `text_content`, …);
+    // preserve them verbatim instead of camelizing them away. Current
+    // clients that read camelCase equivalents keep working because the
+    // flat/duplicate keys are unaffected.
     if (
-      key === 'session' &&
+      (key === 'session' ||
+        key === '_count' ||
+        key === 'submission_history' ||
+        key === 'assignment_submission_attachments' ||
+        key === 'assignment_attachments') &&
       item !== null &&
       typeof item === 'object' &&
-      !Array.isArray(item) &&
       !Buffer.isBuffer(item)
+    ) {
+      result[key] = item;
+      continue;
+    }
+    if (
+      key === 'class_code' ||
+      key === 'text_content' ||
+      key === 'teacher_comment' ||
+      key === 'attempt_number' ||
+      key === 'current_attempt'
     ) {
       result[key] = item;
       continue;

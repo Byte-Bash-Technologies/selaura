@@ -151,6 +151,46 @@ export class PeopleService {
     return subject.class_code ?? subject.code ?? subjectId.substring(0, 6).toUpperCase();
   }
 
+  private generateClassCode(): string {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let code = '';
+    for (let index = 0; index < 6; index += 1) {
+      code += alphabet[Math.floor(Math.random() * alphabet.length)];
+    }
+    return code;
+  }
+
+  async resetClassCode(
+    userId: string,
+    isPlatformAdmin: boolean,
+    subjectId: string,
+  ): Promise<string> {
+    const subject = await this.db.maybeOne<any>(
+      `select id, institution_id, class_code from lms.subjects where id = $1`,
+      [subjectId],
+    );
+    if (!subject) throw new NotFoundException('Subject not found');
+    if (!isPlatformAdmin) {
+      await this.verifyTeacher(userId, subjectId);
+    }
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const candidate = this.generateClassCode();
+      if (candidate === subject.class_code) continue;
+      const clash = await this.db.maybeOne(
+        `select 1 from lms.subjects
+          where institution_id = $1 and upper(class_code) = $2 and id <> $3`,
+        [subject.institution_id, candidate, subjectId],
+      );
+      if (clash) continue;
+      await this.db.query(
+        `update lms.subjects set class_code = $1, updated_at = now() where id = $2`,
+        [candidate, subjectId],
+      );
+      return candidate;
+    }
+    throw new BadRequestException('Could not allocate a unique class code');
+  }
+
   async joinClassByCode(studentId: string, classCode: string) {
     const code = classCode.trim().toUpperCase();
     let subject = await this.db.maybeOne<any>(

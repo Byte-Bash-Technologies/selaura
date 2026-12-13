@@ -1068,20 +1068,17 @@ export class SuperAdminLegacyService {
       throw new BadRequestException('Invalid department for this institution');
     }
 
-    const base =
-      (dto.code || dto.name || 'CLASS')
-        .toUpperCase()
-        .replace(/[^A-Z0-9]+/g, '')
-        .slice(0, 10) || 'CLASS';
-    const classCode = `${base}-${this.generateCode(8)}`;
-
-    const row = await this.db.one<Record<string, any>>(
-      `insert into lms.subjects
-         (institution_id, department_id, name, code, course_id, year,
-          class_name, semester, class_code)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-       returning *`,
-      [
+    let row: Record<string, any> | null = null;
+    for (let attempt = 0; attempt < 5 && !row; attempt += 1) {
+      const classCode = this.generateCode(6);
+      try {
+        row = await this.db.one<Record<string, any>>(
+          `insert into lms.subjects
+             (institution_id, department_id, name, code, course_id, year,
+              class_name, semester, class_code)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+           returning *`,
+          [
         dto.institution_id,
         dto.department_id,
         dto.name.trim(),
@@ -1090,9 +1087,16 @@ export class SuperAdminLegacyService {
         dto.year ?? null,
         dto.class_name ?? null,
         dto.semester ?? null,
-        classCode,
-      ],
-    );
+            classCode,
+          ],
+        );
+      } catch (error: any) {
+        if (error.code !== '23505') throw error;
+      }
+    }
+    if (!row) {
+      throw new ConflictException('Could not allocate a unique class code');
+    }
     await this.audit.record({
       institutionId: dto.institution_id,
       actorAccountId: actor.accountId,

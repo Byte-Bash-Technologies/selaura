@@ -415,16 +415,10 @@ export class AdminService {
     assertAdminLike(user);
     await this.assertDepartmentInInstitution(institutionId, dto.departmentId);
 
-    const base =
-      (dto.code || dto.name || 'CLASS')
-        .toUpperCase()
-        .replace(/[^A-Z0-9]+/g, '')
-        .slice(0, 10) || 'CLASS';
-
     let subject: Record<string, any> | null = null;
     let lastError: any = null;
     for (let attempt = 0; attempt < 5 && !subject; attempt += 1) {
-      const classCode = `${base}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+      const classCode = this.generateCode(6);
       try {
         subject = await this.db.one<Record<string, any>>(
           `insert into lms.subjects

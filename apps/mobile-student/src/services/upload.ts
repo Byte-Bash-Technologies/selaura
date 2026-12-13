@@ -26,6 +26,28 @@ function computeUploadTimeout(fileSizeBytes?: number): number {
   return 120_000;
 }
 
+// The API camelizes upload responses (file_url -> fileUrl, ...) via its
+// TransformInterceptor, while existing callers read snake_case
+// (result.file_url). Expose both casings so no caller silently gets
+// `undefined` upload results — that previously broke assignment submits
+// (files went to the backend with no url and the insert failed).
+const UPLOAD_KEY_ALIASES: Array<[string, string]> = [
+  ['file_url', 'fileUrl'],
+  ['file_name', 'fileName'],
+  ['file_type', 'fileType'],
+  ['file_size', 'fileSize'],
+];
+
+function withUploadAliases(body: any): any {
+  if (!body || typeof body !== 'object') return body;
+  const out = { ...body };
+  for (const [snake, camel] of UPLOAD_KEY_ALIASES) {
+    if (out[snake] === undefined && out[camel] !== undefined) out[snake] = out[camel];
+    if (out[camel] === undefined && out[snake] !== undefined) out[camel] = out[snake];
+  }
+  return out;
+}
+
 // Fetch the current access token, refreshing it silently if the stored token
 // is missing or expired. Raw XHR uploads bypass the axios interceptor, so
 // without this an expired token makes every upload fail with 401 forever.
@@ -95,7 +117,7 @@ async function uploadNative(
         if (xhr.status >= 400) {
           reject({ response: { data: body, status: xhr.status } });
         } else {
-          resolve(body);
+          resolve(withUploadAliases(body));
         }
       } catch {
         reject(new Error(xhr.statusText || 'Upload failed'));
@@ -150,7 +172,7 @@ async function uploadWeb(
         if (xhr.status >= 400) {
           reject({ response: { data: body, status: xhr.status } });
         } else {
-          resolve(body);
+          resolve(withUploadAliases(body));
         }
       } catch {
         reject(new Error(xhr.statusText || 'Upload failed'));

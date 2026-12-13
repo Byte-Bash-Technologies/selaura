@@ -40,16 +40,31 @@ const extractStoragePath = (fileUrl: string): string | undefined => {
     }
 };
 
+// The API contract is camelCase: the backend TransformInterceptor
+// camelizes every snake_case DB key (total_xp -> totalXp, ...), while app
+// types/consumers use snake_case. Normalize progression stats here (accept
+// both casings) so numeric fields are never undefined — an unguarded
+// `total_xp.toLocaleString()` previously crashed ProfileScreen.
+const normalizeProgressionStats = (raw: any) => ({
+    total_xp: raw?.total_xp ?? raw?.totalXp ?? 0,
+    total_coins: raw?.total_coins ?? raw?.totalCoins ?? 0,
+    current_level: raw?.current_level ?? raw?.currentLevel ?? 1,
+    current_streak: raw?.current_streak ?? raw?.currentStreak ?? 0,
+    longest_streak: raw?.longest_streak ?? raw?.longestStreak ?? 0,
+    last_activity_date: raw?.last_activity_date ?? raw?.lastActivityDate ?? '',
+    modules_completed: raw?.modules_completed ?? raw?.modulesCompleted ?? 0,
+});
+
 const mapStudyAction = (data: any): StudyActionResult => ({
     already_awarded: data?.awarded !== true,
     xp_earned: data?.awarded ? (data.xp ?? 0) : 0,
     coins_earned: data?.awarded ? (data.coins ?? 0) : 0,
-    total_xp: data?.stats?.total_xp ?? 0,
-    total_coins: data?.stats?.total_coins ?? 0,
-    current_level: data?.stats?.current_level ?? 1,
-    current_streak: data?.stats?.current_streak ?? 0,
-    longest_streak: data?.stats?.longest_streak ?? 0,
-    achievements_unlocked: data?.achievements_unlocked ?? [],
+    total_xp: data?.stats?.total_xp ?? data?.stats?.totalXp ?? 0,
+    total_coins: data?.stats?.total_coins ?? data?.stats?.totalCoins ?? 0,
+    current_level: data?.stats?.current_level ?? data?.stats?.currentLevel ?? 1,
+    current_streak: data?.stats?.current_streak ?? data?.stats?.currentStreak ?? 0,
+    longest_streak: data?.stats?.longest_streak ?? data?.stats?.longestStreak ?? 0,
+    achievements_unlocked: data?.achievements_unlocked ?? data?.achievementsUnlocked ?? [],
 });
 
 // Classes
@@ -691,13 +706,47 @@ const countSubmissions = (subs: any): number =>
         .filter((sub: any) => sub?.status && sub.status !== 'unsubmitted')
         .length;
 
+// The API camelizes every response key (due_date -> dueDate, file_url ->
+// fileUrl, ...), while the app's types/screens read snake_case. Normalize
+// assignment payloads here (accept both casings) — without this, student
+// assignment pages silently lose due dates, marks, attachments, submitted
+// text/feedback, and the class-tab subject filter never matches.
+const mapAssignmentAttachment = (att: any): any => {
+    if (!att || typeof att !== 'object') return att;
+    return {
+        ...att,
+        assignment_id: att.assignment_id ?? att.assignmentId,
+        file_url: att.file_url ?? att.fileUrl,
+        file_name: att.file_name ?? att.fileName,
+        file_type: att.file_type ?? att.fileType,
+        file_size: att.file_size ?? att.fileSize ?? 0,
+        uploaded_by: att.uploaded_by ?? att.uploadedBy,
+        created_at: att.created_at ?? att.createdAt,
+        attempt_number: att.attempt_number ?? att.attemptNumber ?? null,
+    };
+};
+
 const mapAssignmentSubmission = (sub: any): AssignmentSubmission => {
     if (!sub) return sub;
-    const history = Array.isArray(sub.submission_history) ? sub.submission_history : [];
+    const rawHistory = Array.isArray(sub.submission_history)
+        ? sub.submission_history
+        : Array.isArray(sub.submissionHistory)
+            ? sub.submissionHistory
+            : [];
+    const history = rawHistory.map((h: any) => ({
+        ...h,
+        attempt_number: h.attempt_number ?? h.attemptNumber,
+        text_content: h.text_content ?? h.textContent,
+        is_late: h.is_late ?? h.isLate,
+        submitted_at: h.submitted_at ?? h.submittedAt,
+    }));
     const latestHistory = history.length > 0 ? history[history.length - 1] : null;
-    const attachments = Array.isArray(sub.assignment_submission_attachments)
+    const rawAttachments = Array.isArray(sub.assignment_submission_attachments)
         ? sub.assignment_submission_attachments
-        : [];
+        : Array.isArray(sub.assignmentSubmissionAttachments)
+            ? sub.assignmentSubmissionAttachments
+            : [];
+    const attachments = rawAttachments.map(mapAssignmentAttachment);
     const mappedFiles = attachments.length > 0
         ? attachments.map((att: any) => ({
             url: att.file_url,
@@ -706,13 +755,73 @@ const mapAssignmentSubmission = (sub: any): AssignmentSubmission => {
             type: att.file_type || 'application/octet-stream',
             attempt_number: att.attempt_number ?? null,
         }))
-        : Array.isArray(sub.files) ? sub.files : [];
+        : Array.isArray(sub.files)
+            ? sub.files.map((f: any) => ({
+                ...f,
+                attempt_number: f.attempt_number ?? f.attemptNumber ?? null,
+            }))
+            : [];
+    const rawStudent = sub.users || sub.student;
     return {
         ...sub,
-        text_content: sub.text_content ?? latestHistory?.text_content ?? '',
+        assignment_id: sub.assignment_id ?? sub.assignmentId,
+        student_id: sub.student_id ?? sub.studentId,
+        text_content: sub.text_content ?? sub.textContent ?? latestHistory?.text_content ?? '',
         files: mappedFiles,
-        file_url: sub.file_url || mappedFiles[0]?.url,
-        student: sub.users || sub.student,
+        file_url: sub.file_url ?? sub.fileUrl ?? mappedFiles[0]?.url,
+        student: rawStudent
+            ? {
+                ...rawStudent,
+                full_name: rawStudent.full_name ?? rawStudent.fullName ?? '',
+                avatar_no: rawStudent.avatar_no ?? rawStudent.avatarNo,
+            }
+            : rawStudent,
+        submitted_at: sub.submitted_at ?? sub.submittedAt,
+        graded_at: sub.graded_at ?? sub.gradedAt,
+        teacher_comment: sub.teacher_comment ?? sub.teacherComment,
+        current_attempt: sub.current_attempt ?? sub.currentAttempt,
+        is_late: sub.is_late ?? sub.isLate,
+        submission_history: history,
+        assignment_submission_attachments: attachments,
+    };
+};
+
+const mapAssignment = (a: any): any => {
+    if (!a || typeof a !== 'object') return a;
+    const subjectsRaw = a.subjects || a.subject || null;
+    const subjects = subjectsRaw
+        ? {
+            ...subjectsRaw,
+            class_name: subjectsRaw.class_name ?? subjectsRaw.className ?? subjectsRaw.name,
+        }
+        : subjectsRaw;
+    const rawAttachments = a.assignment_attachments ?? a.assignmentAttachments ?? [];
+    return {
+        ...a,
+        subject_id: a.subject_id ?? a.subjectId,
+        teacher_id: a.teacher_id ?? a.teacherId,
+        institution_id: a.institution_id ?? a.institutionId,
+        due_date: a.due_date ?? a.dueDate ?? null,
+        total_marks: a.total_marks ?? a.totalMarks,
+        max_score: a.max_score ?? a.total_marks ?? a.totalMarks,
+        assignment_type: a.assignment_type ?? a.assignmentType,
+        late_submission_deadline: a.late_submission_deadline ?? a.lateSubmissionDeadline,
+        schedule_publish_date: a.schedule_publish_date ?? a.schedulePublishDate,
+        max_attempts: a.max_attempts ?? a.maxAttempts,
+        learning_outcomes: a.learning_outcomes ?? a.learningOutcomes,
+        version_number: a.version_number ?? a.versionNumber,
+        original_assignment_id: a.original_assignment_id ?? a.originalAssignmentId,
+        created_at: a.created_at ?? a.createdAt,
+        updated_at: a.updated_at ?? a.updatedAt,
+        assignment_attachments: Array.isArray(rawAttachments) ? rawAttachments.map(mapAssignmentAttachment) : [],
+        subjects,
+        class: a.class ?? (subjects ? { name: subjects.name } : undefined),
+        submission: a.submission ? mapAssignmentSubmission(a.submission) : (a.submission ?? null),
+        submissions: Array.isArray(a.submissions) ? a.submissions.map(mapAssignmentSubmission) : a.submissions,
+        _count: {
+            ...(a._count || {}),
+            submissions: a._count?.submissions ?? a.submission_count ?? a.submissionCount ?? 0,
+        },
     };
 };
 
@@ -720,21 +829,17 @@ export const assignmentService = {
     listForSubject: async (subjectId: string): Promise<Assignment[]> => {
         const { data } = await api.get(`/assignments/subject/${subjectId}`);
         const list = ensureArray(data, 'assignmentService.listForSubject');
-        return list.map((a: any) => ({
-            ...a,
-            _count: {
-                ...(a._count || {}),
-                submissions: a.submission_count ?? a._count?.submissions ?? 0,
-            },
-        }));
+        return list.map(mapAssignment);
     },
     listForTeacher: async (): Promise<Assignment[]> => {
         const { data } = await api.get('/assignments/teacher');
-        return ensureArray(data, 'assignmentService.listForTeacher');
+        const list = ensureArray(data, 'assignmentService.listForTeacher');
+        return list.map(mapAssignment);
     },
     listForStudent: async (): Promise<Assignment[]> => {
         const { data } = await api.get('/assignments/student');
-        return data;
+        const list = ensureArray(data, 'assignmentService.listForStudent');
+        return list.map(mapAssignment);
     },
     create: async (classId: string, payload: Partial<Assignment>): Promise<Assignment> => {
         const { data } = await api.post('/assignments', {
@@ -749,7 +854,7 @@ export const assignmentService = {
             section: payload.section,
             status: 'active',
         });
-        return data;
+        return mapAssignment(data?.assignment ?? data);
     },
     update: async (id: string, payload: Partial<Assignment>): Promise<any> => {
         const { data } = await api.patch(`/assignments/${id}`, {
@@ -758,15 +863,16 @@ export const assignmentService = {
             dueDate: payload.due_date,
             totalMarks: payload.max_score,
         });
-        return data;
+        return mapAssignment(data?.assignment ?? data);
     },
     get: async (id: string): Promise<Assignment & { submissions: AssignmentSubmission[]; submission?: AssignmentSubmission }> => {
         const { data } = await api.get(`/assignments/${id}`);
+        const assignment: any = mapAssignment(data);
         if (useAuthStore.getState().user?.role === 'student') {
             try {
                 const { data: mine } = await api.get(`/assignments/${id}/my-submission`);
                 if (mine && typeof mine === 'object') {
-                    data.submission = mapAssignmentSubmission(mine);
+                    assignment.submission = mapAssignmentSubmission(mine);
                 }
             } catch (err: any) {
                 if (err?.response?.status !== 404 && err?.response?.status !== 403 && err?.response?.status !== 401) {
@@ -774,35 +880,27 @@ export const assignmentService = {
                 }
             }
         }
-        const mapSub = (sub: any) => mapAssignmentSubmission(sub);
-        if (!data.submissions || !Array.isArray(data.submissions) || data.submissions.length === 0) {
-            const nested = data.submissions || data.assignment_submissions || data.assignmentSubmissions;
+        if (!Array.isArray(assignment.submissions) || assignment.submissions.length === 0) {
+            const nested = assignment.submissions || assignment.assignment_submissions || assignment.assignmentSubmissions;
             if (Array.isArray(nested) && nested.length > 0) {
-                data.submissions = nested.map(mapSub);
+                assignment.submissions = nested.map(mapAssignmentSubmission);
             } else {
                 try {
                     const { data: subs } = await api.get(`/assignments/${id}/submissions`);
-                    if (Array.isArray(subs)) {
-                        data.submissions = subs.map(mapSub);
-                    } else {
-                        data.submissions = subs ?? [];
-                    }
+                    const subList = Array.isArray(subs) ? subs : (subs?.submissions ?? []);
+                    assignment.submissions = subList.map(mapAssignmentSubmission);
                 } catch (err) {
                     console.warn('Failed to fetch individual submissions:', err);
-                    data.submissions = data.submissions || [];
+                    assignment.submissions = assignment.submissions || [];
                 }
             }
-        } else {
-            data.submissions = data.submissions.map(mapSub);
         }
-        return data;
+        return assignment;
     },
     getSubmissions: async (assignmentId: string): Promise<AssignmentSubmission[]> => {
         const { data } = await api.get(`/assignments/${assignmentId}/submissions`);
-        if (Array.isArray(data)) {
-            return data.map((sub: any) => mapAssignmentSubmission(sub));
-        }
-        return data || [];
+        const list = Array.isArray(data) ? data : (data?.submissions ?? []);
+        return list.map(mapAssignmentSubmission);
     },
     upload: async (id: string, file: any): Promise<{ url: string; name: string; size: number; type: string }> => {
         const result = await uploadFileViaXHR('/general/upload', {
@@ -1063,35 +1161,27 @@ export const progressionService = {
         const { data } = await api.get('/progression/me', { params: { tz_offset: getTzOffsetMinutes() } });
         const earned = data?.achievements?.earned ?? [];
         return {
-            stats: data?.stats ?? {
-                total_xp: 0, total_coins: 0, current_level: 1,
-                current_streak: 0, longest_streak: 0,
-                last_activity_date: null, modules_completed: 0,
-            },
+            stats: normalizeProgressionStats(data?.stats),
             level: {
                 level: data?.level?.level ?? 1,
-                xp: data?.level?.xpIntoLevel ?? 0,
-                xpForNext: data?.level?.xpForNextLevel ?? 500,
-                progressPct: data?.level?.progressPercent ?? 0,
+                xp: data?.level?.xpIntoLevel ?? data?.level?.xp_into_level ?? 0,
+                xpForNext: data?.level?.xpForNextLevel ?? data?.level?.xp_for_next_level ?? 500,
+                progressPct: data?.level?.progressPercent ?? data?.level?.progress_percent ?? 0,
             },
             achievements_unlocked: earned.map((e: any) => e.key),
-            daily_challenge: data?.daily_challenge ?? null,
+            daily_challenge: data?.daily_challenge ?? data?.dailyChallenge ?? null,
         };
     },
     getUserStats: async (userId: string): Promise<MyProgression> => {
         const { data } = await api.get(`/progression/user/${userId}`, { params: { tz_offset: getTzOffsetMinutes() } });
         const earned = data?.achievements?.earned ?? [];
         return {
-            stats: data?.stats ?? {
-                total_xp: 0, total_coins: 0, current_level: 1,
-                current_streak: 0, longest_streak: 0,
-                last_activity_date: null, modules_completed: 0,
-            },
+            stats: normalizeProgressionStats(data?.stats),
             level: {
                 level: data?.level?.level ?? 1,
-                xp: data?.level?.xpIntoLevel ?? 0,
-                xpForNext: data?.level?.xpForNextLevel ?? 500,
-                progressPct: data?.level?.progressPercent ?? 0,
+                xp: data?.level?.xpIntoLevel ?? data?.level?.xp_into_level ?? 0,
+                xpForNext: data?.level?.xpForNextLevel ?? data?.level?.xp_for_next_level ?? 500,
+                progressPct: data?.level?.progressPercent ?? data?.level?.progress_percent ?? 0,
             },
             achievements_unlocked: earned.map((e: any) => e.key),
             daily_challenge: null,
@@ -1129,13 +1219,13 @@ export const progressionService = {
         const { data } = await api.get('/progression/leaderboard', { params });
         const raw = data?.entries ?? data;
         return ensureArray(raw, 'progressionService.getLeaderboard').map((e: any) => ({
-            student_id: e.student_id,
-            full_name: e.full_name,
-            avatar: e.avatar_no ?? null,
-            total_xp: e.total_xp ?? 0,
-            current_level: e.current_level ?? 1,
-            current_streak: e.current_streak ?? 0,
-            modules_completed: e.modules_completed ?? 0,
+            student_id: e.student_id ?? e.studentId ?? '',
+            full_name: e.full_name ?? e.fullName ?? '',
+            avatar: e.avatar_no ?? e.avatarNo ?? null,
+            total_xp: e.total_xp ?? e.totalXp ?? 0,
+            current_level: e.current_level ?? e.currentLevel ?? 1,
+            current_streak: e.current_streak ?? e.currentStreak ?? 0,
+            modules_completed: e.modules_completed ?? e.modulesCompleted ?? 0,
             rank: e.rank ?? 0,
         }));
     },

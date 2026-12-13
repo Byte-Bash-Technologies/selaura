@@ -17,6 +17,15 @@ export class TeacherService {
 
   constructor(private readonly db: DatabaseService) {}
 
+  private generateCode(length = 6): string {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let code = '';
+    for (let index = 0; index < length; index += 1) {
+      code += alphabet[crypto.randomInt(alphabet.length)];
+    }
+    return code;
+  }
+
   private async resolveMembershipContext(user: AuthUser) {
     const membership = await this.db.maybeOne<any>(
       `select institution_id, department_id
@@ -139,15 +148,10 @@ export class TeacherService {
       );
     }
 
-    const base = (dto.subjectCode || dto.courseId || name)
-      .toUpperCase()
-      .replace(/[^A-Z0-9]+/g, '')
-      .slice(0, 10) || 'CLASS';
-
     let subject: any = null;
     let lastError: any = null;
     for (let attempt = 0; attempt < 5 && !subject; attempt++) {
-      const classCode = `${base}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+      const classCode = this.generateCode(6);
       try {
         subject = await this.db.one<any>(
           `insert into lms.subjects
@@ -203,12 +207,12 @@ export class TeacherService {
     const rows = await this.db
       .query<any>(
         `select ts.id, ts.institution_id, ts.teacher_account_id, ts.subject_id,
-                ts.section, ts.created_at,
+                ts.section, ts.created_at, s.class_code as invite_code,
                 jsonb_build_object(
                   'id', s.id, 'name', s.name, 'code', s.code,
                   'semester', s.semester, 'class_name', s.class_name,
                   'year', s.year, 'course_id', s.course_id,
-                  'class_code', s.class_code,
+                  'class_code', s.class_code, 'invite_code', s.class_code,
                   'teacher_id', s.primary_teacher_account_id,
                   'updated_at', s.updated_at,
                   'departments', jsonb_build_object('name', d.name)

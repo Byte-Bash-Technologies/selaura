@@ -34,21 +34,27 @@ const xpForLevel = (level: number): number => {
 };
 /** Build a renderable MyProgression from the lightweight /auth/me snapshot. */
 const progressionFromUser = (p: NonNullable<StoredUser['progression']>): MyProgression => {
-  const next = xpForLevel(p.current_level + 1);
-  const current = xpForLevel(p.current_level);
+  // Accept both casings (the API camelizes keys: total_xp -> totalXp) and
+  // default every field — a partial snapshot must never leak `undefined`
+  // into the render (total_xp.toLocaleString() crashed with a TypeError).
+  const raw: any = p ?? {};
+  const totalXp: number = raw.total_xp ?? raw.totalXp ?? 0;
+  const currentLevel: number = raw.current_level ?? raw.currentLevel ?? 1;
+  const next = xpForLevel(currentLevel + 1);
+  const current = xpForLevel(currentLevel);
   const span = Math.max(1, next - current);
-  const progressPct = Math.max(0, Math.min(100, Math.round(((p.total_xp - current) / span) * 100)));
+  const progressPct = Math.max(0, Math.min(100, Math.round(((totalXp - current) / span) * 100)));
   return {
     stats: {
-      total_xp: p.total_xp,
-      total_coins: p.total_coins,
-      current_level: p.current_level,
-      current_streak: p.current_streak,
-      longest_streak: p.longest_streak,
+      total_xp: totalXp,
+      total_coins: raw.total_coins ?? raw.totalCoins ?? 0,
+      current_level: currentLevel,
+      current_streak: raw.current_streak ?? raw.currentStreak ?? 0,
+      longest_streak: raw.longest_streak ?? raw.longestStreak ?? 0,
       last_activity_date: '',
-      modules_completed: p.modules_completed,
+      modules_completed: raw.modules_completed ?? raw.modulesCompleted ?? 0,
     },
-    level: { level: p.current_level, xp: Math.max(0, p.total_xp - current), xpForNext: next, progressPct },
+    level: { level: currentLevel, xp: Math.max(0, totalXp - current), xpForNext: next, progressPct },
     achievements_unlocked: [],
     daily_challenge: null,
   };
@@ -591,7 +597,7 @@ export const ProfileScreen = ({ route }: { route?: any }) => {
                           Level {progression.stats.current_level}
                         </Text>
                         <Text style={[styles.progressMeta, { color: c.onSurfaceVariant }]}>
-                          {progression.stats.total_xp.toLocaleString()} XP total
+                          {(progression.stats.total_xp ?? 0).toLocaleString()} XP total
                         </Text>
                       </View>
                     </View>
